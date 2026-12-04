@@ -1,4 +1,4 @@
-// Author(s): mCRL2 team
+// Author(s): Jeroen Keiren, mCRL2 team
 // Copyright: see the accompanying file COPYING or copy at
 // https://github.com/mCRL2org/mCRL2/blob/master/COPYING
 //
@@ -53,12 +53,20 @@ void run_generatelts(
   lps::exploration_strategy estrategy,
   lts::lts_type output_format,
   const std::string& outputfile,
-  const std::string& priority_action
+  const std::string& priority_action,
+  bool use_projections
 )
 {
   lps::explorer_options options;
+  options.use_projections = use_projections;
   options.trace_prefix = "lps2lts_test";
-  options.confluence_action = priority_action;
+  // Leave the confluence options at their defaults when no priority action is given, as a caller that
+  // does not ask for confluence reduction would.
+  if (!priority_action.empty())
+  {
+    options.confluence = true;
+    options.confluence_action = priority_action;
+  }
   options.rewrite_strategy = rstrategy;
   options.search_strategy = estrategy;
   options.save_at_end = true;
@@ -101,7 +109,8 @@ void check_lts(
   std::size_t expected_states,
   std::size_t expected_transitions,
   std::size_t expected_labels,
-  const std::string& priority_action = ""
+  const std::string& priority_action = "",
+  bool use_projections = false
 )
 {
   std::cerr << "Translating LPS to LTS with exploration strategy " << estrategy << ", rewrite strategy " << rstrategy << "." << std::endl;
@@ -109,7 +118,7 @@ void check_lts(
   LTSType result;
   lts::lts_type output_format = result.type();
   std::string outputfile = static_cast<std::string>(boost::unit_test::framework::current_test_case().p_name) + ".generatelts" + file_extension(output_format);
-  run_generatelts(stochastic_lpsspec, rstrategy, estrategy, output_format, outputfile, priority_action);
+  run_generatelts(stochastic_lpsspec, rstrategy, estrategy, output_format, outputfile, priority_action, use_projections);
   result.load(outputfile);
 
   BOOST_CHECK_EQUAL(result.num_states(), expected_states);
@@ -123,7 +132,8 @@ static void check_lps2lts_specification(const std::string& specification,
                                         const std::size_t expected_states,
                                         const std::size_t expected_transitions,
                                         const std::size_t expected_labels,
-                                        const std::string& priority_action = "")
+                                        const std::string& priority_action = "",
+                                        bool use_projections = false)
 {
   std::cerr << "CHECK STATE SPACE GENERATION FOR:\n" << specification << "\n";
   lps::stochastic_specification lpsspec;
@@ -136,15 +146,15 @@ static void check_lps2lts_specification(const std::string& specification,
     {
       if (contains_probabilities)
       {
-        check_lts<lts::probabilistic_lts_aut_t>("PROBABILISTIC AUT", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
-        check_lts<lts::probabilistic_lts_lts_t>("PROBABILISTIC LTS", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
-        check_lts<lts::probabilistic_lts_fsm_t>("PROBABILISTIC FSM", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
+        check_lts<lts::probabilistic_lts_aut_t>("PROBABILISTIC AUT", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
+        check_lts<lts::probabilistic_lts_lts_t>("PROBABILISTIC LTS", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
+        check_lts<lts::probabilistic_lts_fsm_t>("PROBABILISTIC FSM", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
       }
       else
       {
-        check_lts<lts::lts_aut_t>("AUT", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
-        check_lts<lts::lts_lts_t>("LTS", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
-        check_lts<lts::lts_fsm_t>("FSM", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action);
+        check_lts<lts::lts_aut_t>("AUT", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
+        check_lts<lts::lts_lts_t>("LTS", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
+        check_lts<lts::lts_fsm_t>("FSM", lpsspec, rstrategy, estrategy, expected_states, expected_transitions, expected_labels, priority_action, use_projections);
       }
     }
   }
@@ -222,6 +232,28 @@ BOOST_AUTO_TEST_CASE(test_abp)
   check_lps2lts_specification(abp, 74, 92, 20, "tau");
 }
 
+// Issue #2021: the read/write projections must be assigned to the right summands when a confluent summand
+// precedes a regular one. Otherwise a(y) gets the projections of the ctau summand, and its update of y is lost.
+BOOST_AUTO_TEST_CASE(test_confluence_with_projections)
+{
+  std::string spec(
+    "act  ctau;\n"
+    "     a: Bool;\n"
+    "\n"
+    "proc P(x: Bool, y: Bool) =\n"
+    "       x ->\n"
+    "         ctau .\n"
+    "         P(x = false)\n"
+    "     + a(y) .\n"
+    "         P(y = !y)\n"
+    "     + delta;\n"
+    "\n"
+    "init P(true, false);\n"
+  );
+  check_lps2lts_specification(spec, 2, 2, 3, "ctau");
+  check_lps2lts_specification(spec, 2, 2, 3, "ctau", true);
+}
+
 BOOST_AUTO_TEST_CASE(test_confluence)
 {
   std::string spec(
@@ -246,6 +278,28 @@ BOOST_AUTO_TEST_CASE(test_confluence)
   check_lps2lts_specification(spec, 3, 2, 3, "tau");
 }
 
+// Issue #2018: an action called ctau must only be prioritised when confluence reduction is requested.
+// The ctau summand below is not confluent, so prioritising it loses the transition read(false).
+BOOST_AUTO_TEST_CASE(test_ctau_without_confluence)
+{
+  std::string spec(
+    "act  ctau;\n"
+    "     read: Bool;\n"
+    "\n"
+    "proc P(b: Bool, v: Bool) =\n"
+    "       b ->\n"
+    "         ctau .\n"
+    "         P(b = false, v = true)\n"
+    "     + read(v) .\n"
+    "         P()\n"
+    "     + delta;\n"
+    "\n"
+    "init P(true, false);\n"
+  );
+  check_lps2lts_specification(spec, 2, 3, 4);
+  check_lps2lts_specification(spec, 1, 1, 2, "ctau");
+}
+
 BOOST_AUTO_TEST_CASE(test_function_updates)
 {
   std::string spec(
@@ -268,6 +322,30 @@ BOOST_AUTO_TEST_CASE(test_function_updates)
     "init P(f);\n"
   );
   check_lps2lts_specification(spec, 4, 12, 5);
+}
+
+// Issue #2024: a regular summand and a confluent summand that use a summation variable with the same name must
+// not influence each other. The value of e in a(e) must not be visible in the condition of the ctau summand, and
+// computing the representative must not unbind the e in a(e) before the action is rewritten.
+BOOST_AUTO_TEST_CASE(test_confluence_shared_summation_variable)
+{
+  std::string spec(
+    "act  ctau;\n"
+    "     a: Bool;\n"
+    "\n"
+    "proc P(x: Bool) =\n"
+    "       sum e: Bool.\n"
+    "         (x && e) ->\n"
+    "         ctau .\n"
+    "         P(x = false)\n"
+    "     + sum e: Bool.\n"
+    "         a(e) .\n"
+    "         P(x = true)\n"
+    "     + delta;\n"
+    "\n"
+    "init P(false);\n"
+  );
+  check_lps2lts_specification(spec, 1, 2, 3, "ctau");
 }
 
 BOOST_AUTO_TEST_CASE(test_timed) // For bug #756

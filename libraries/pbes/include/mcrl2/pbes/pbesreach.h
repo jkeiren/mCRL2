@@ -33,6 +33,7 @@
 #include "mcrl2/pbes/unify_parameters.h"
 #include "mcrl2/symbolic/parallel_groups.h"
 #include "mcrl2/symbolic/print.h"
+#include "mcrl2/symbolic/reach.h"
 #include "mcrl2/symbolic/saturation.h"
 #include "mcrl2/symbolic/symbolic_reachability.h"
 
@@ -305,8 +306,8 @@ class pbesreach_algorithm
 
     /// \brief Perform a single breadth first step, applying the transition groups in parallel.
     /// Only for the regular mode (no chaining, no saturation): there, every group reads the same todo.
-    /// First the projections of all groups are computed in parallel, then the groups learn (one after another;
-    /// each in parallel), and then all relprods and their unions run in a parallel tree.
+    /// First the projections of all groups are computed in parallel, then all groups learn at the same time (each in
+    /// parallel), and then all relprods and their unions run in a parallel tree.
     /// \returns The tuple <visited, todo, deadlocks>
     std::tuple<ldd, ldd, ldd> step_parallel_groups(const ldd& visited, const ldd& todo, bool learn_transitions, bool detect_deadlocks)
     {
@@ -317,11 +318,12 @@ class pbesreach_algorithm
       {
         // With --cached, the projections minus the values that have been learned before.
         std::vector<ldd> projections = symbolic::project_groups_parallel(todo, R, m_options.cached);
-        for (std::size_t i = 0; i < R.size(); i++)
+        // With the per-worker learners, the groups learn at the same time (each with lddmc_collect inside),
+        // through the expand callback of saturation and REACH.
+        symbolic::expand_groups_parallel(projections, &pbesreach_algorithm::saturation_expand, this);
+        if (m_saturation_error)
         {
-          learn_successors(i, R[i], projections[i]);
-
-          mCRL2log(log::log_level_t::trace) << "L =\n" << print_relation(m_data_index, R[i].L, R[i].read, R[i].write) << std::endl;
+          std::rethrow_exception(m_saturation_error);
         }
       }
 
@@ -464,8 +466,9 @@ class pbesreach_algorithm
     }
 
     /// \brief Learns the groups that read and write no parameter, for the reachable vertices. Recursive saturation
-    /// leaves them out, since they cannot add vertices; but their edges (self-loops) belong to the parity game. (In the
-    /// usual encoding every group reads the parameter of the propositional variable, so this is a safeguard.)
+    /// and REACH leave them out, since they cannot add vertices; but their edges (self-loops) belong to the parity
+    /// game. (In the usual encoding every group reads the parameter of the propositional variable, so this is a
+    /// safeguard.)
     void learn_groups_without_parameters()
     {
       using namespace sylvan::ldds;
@@ -498,6 +501,7 @@ class pbesreach_algorithm
       context.parallel = lace_workers() > 1;
       context.expand = &pbesreach_algorithm::saturation_expand;
       context.expand_context = this;
+      context.print_exact = m_options.print_exact;
       std::size_t calls = 0;
       m_initial_vertex = initial_state();
       m_visited = symbolic::saturate(context, m_initial_vertex, calls);
@@ -510,6 +514,38 @@ class pbesreach_algorithm
       // All relations are learned for all reachable vertices now, and successors of reachable vertices are reachable.
       m_deadlocks = m_options.detect_deadlocks ? minus(m_visited, symbolic::relprev_groups_parallel(m_visited, m_visited, R)) : empty_set();
       mCRL2log(log::log_level_t::verbose) << "saturation took " << calls << " passes" << std::endl;
+    }
+
+    /// \brief Computes the reachable vertices with the REACH operation (symbolic::reach), learning the relations on
+    /// the fly; then the vertices without successors (if deadlocks are detected).
+    void run_reach()
+    {
+      using namespace sylvan::ldds;
+      auto& R = m_summand_groups;
+      std::vector<symbolic::saturation_relation> rels;
+      for (std::size_t i = 0; i < R.size(); i++)
+      {
+        symbolic::saturation_relation r;
+        if (symbolic::make_saturation_relation(R[i], i, r))
+        {
+          rels.push_back(r);
+        }
+      }
+      symbolic::reach_context context;
+      symbolic::make_reach_context(context, m_n, rels);
+      context.expand = &pbesreach_algorithm::saturation_expand;
+      context.expand_context = this;
+      m_initial_vertex = initial_state();
+      m_visited = symbolic::reach(context, m_initial_vertex);
+      if (m_saturation_error)
+      {
+        std::rethrow_exception(m_saturation_error);
+      }
+      m_todo = empty_set();
+      learn_groups_without_parameters();
+      // All relations are learned for all reachable vertices now, and successors of reachable vertices are reachable.
+      m_deadlocks = m_options.detect_deadlocks ? minus(m_visited, symbolic::relprev_groups_parallel(m_visited, m_visited, R)) : empty_set();
+      mCRL2log(log::log_level_t::verbose) << "REACH took " << context.top_iterations << " iterations on the first level" << std::endl;
     }
 
     // post: m_visited contains the visited vertices in the parity game.
@@ -527,7 +563,12 @@ class pbesreach_algorithm
       m_todo = m_initial_vertex;
       m_deadlocks = empty_set();
 
-      if (m_options.recursive_saturation)
+      if (m_options.reach)
+      {
+        run_reach();
+        on_end_while_loop();
+      }
+      else if (m_options.recursive_saturation)
       {
         run_recursive_saturation();
         on_end_while_loop();

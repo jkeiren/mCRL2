@@ -1,4 +1,4 @@
-// Author(s): Wieger Wesselink 
+// Author(s): Jeroen Keiren, Wieger Wesselink
 // Copyright: see the accompanying file COPYING or copy at
 // https://github.com/mCRL2org./mCRL2/blob/master/COPYING
 //
@@ -437,23 +437,34 @@ class explorer: public abortable
           else
           {
             compute_state(s1, summand.next_state, sigma, rewr);
+          }
+
+          [[maybe_unused]] lps::multi_action a;
+          if constexpr (ReportActions)
+          {
+            a = m_options.rewrite_actions ? rewrite_action(summand.multi_action, sigma, rewr) : summand.multi_action;
+          }
+
+          // find_representative enumerates the confluent summands using the same substitution sigma. Hence it must
+          // be called after everything that depends on the summation variables of this summand has been computed,
+          // and these variables must be unbound first. Otherwise a confluent summand with a summation variable of
+          // the same name would see its value, and would unbind it when its own variable is removed.
+          if constexpr (!Stochastic)
+          {
             if (!confluent_summands.empty())
             {
+              if (variables_are_assigned_to_sigma)
+              {
+                data::remove_assignments(sigma, summand.variables);
+                variables_are_assigned_to_sigma = false;
+              }
               s1 = find_representative(s1, confluent_summands, sigma, rewr, enumerator, id_generator);
             }
           }
 
           if constexpr (ReportActions)
           {
-            if (m_options.rewrite_actions)
-            {
-              lps::multi_action a = rewrite_action(summand.multi_action, sigma, rewr);
-              report_transition(a, s1);
-            }
-            else
-            {
-              report_transition(summand.multi_action, s1);
-            }
+            report_transition(a, s1);
           }
           else
           {
@@ -833,13 +844,14 @@ class explorer: public abortable
       m_initial_state = m_global_lpsspec.initial_process().expressions();
       m_initial_distribution = initial_distribution(m_global_lpsspec);
 
-      // Split the summands in regular and confluent summands
+      // Split the summands in regular and confluent summands. Only do so if confluence reduction is requested;
+      // otherwise an ordinary action that happens to have the name of the confluence action would be prioritised.
       const auto& lpsspec_summands = m_global_lpsspec.process().action_summands();
       for (std::size_t i = 0; i < lpsspec_summands.size(); i++)
       {
         const auto& summand = lpsspec_summands[i];
         caching cache_strategy = m_options.cached ? (m_options.global_cache ? lps::caching::global : lps::caching::local) : lps::caching::none;
-        if (is_confluent_tau(summand.multi_action()))
+        if (m_options.confluence && is_confluent_tau(summand.multi_action()))
         {
           m_confluent_summands.emplace_back(summand, i, m_global_lpsspec.process().process_parameters(), cache_strategy);
         }
@@ -849,13 +861,14 @@ class explorer: public abortable
         }
       }
 
-      // Initialize the read/write projections
+      // Initialize the read/write projections. The patterns are indexed by the position of the summand in the LPS,
+      // which differs from its position in m_regular_summands if a confluent summand precedes it.
       if (m_options.use_projections)
       {
         auto [R, W] = compute_read_write_patterns_separated(lpsspec);
-        for (std::size_t i = 0; i < m_regular_summands.size(); ++i)
+        for (explorer_summand& summand: m_regular_summands)
         {
-          m_regular_summands[i].set_projection_attributes(R[i], W[i]);
+          summand.set_projection_attributes(R[summand.index], W[summand.index]);
         }
       }
     }
