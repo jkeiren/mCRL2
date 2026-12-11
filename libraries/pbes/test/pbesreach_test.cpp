@@ -7,7 +7,8 @@
 //
 /// \file pbesreach_test.cpp
 /// \brief Tests that the modes of symbolic PBES exploration and solving give the same answer and the same number of
-///        vertices as the default breadth-first exploration.
+///        vertices as the default breadth-first exploration, and that both strategy representations give the same
+///        strategy.
 
 #define BOOST_TEST_MODULE pbesreach_test
 #include <boost/test/included/unit_test.hpp>
@@ -20,11 +21,16 @@ BOOST_AUTO_TEST_CASE(dummy_test)
 #ifdef MCRL2_ENABLE_SYLVAN
 
 #include "mcrl2/pbes/pbesreach.h"
+#include "mcrl2/pbes/pbesreach_partial.h"
 #include "mcrl2/pbes/symbolic_parity_game.h"
 #include "mcrl2/pbes/symbolic_pbessolve.h"
 #include "mcrl2/pbes/txt2pbes.h"
 
+#include <array>
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,8 +56,14 @@ static const std::vector<std::string> pbess = {
 
   "pbes nu X(n: Nat) = exists m: Nat . val(m < 3 && n < 6) && Y(n + m);"
   "     mu Y(n: Nat) = val(n >= 6) || (val(n < 6) && (X(n) || Y(n + 1)));"
-  "init X(0);"
-};
+  "init X(0);",
+
+  // four priorities
+  "pbes nu X(n: Nat) = (val(n < 5) && Y(n + 1)) || Z(n);"
+  "     mu Y(n: Nat) = X(n) && Z((n + 1) mod 6);"
+  "     nu Z(n: Nat) = W(n) || X((n + 2) mod 6);"
+  "     mu W(n: Nat) = val(n > 3) || Z((n + 1) mod 6);"
+  "init X(0);"};
 
 using option_setter = std::function<void(pbes_system::symbolic_reachability_options&)>;
 
@@ -100,6 +112,114 @@ static std::pair<bool, double> solve(const pbes_system::pbes& p, const pbes_syst
   return {result, sylvan::ldds::satcount(reach.V())};
 }
 
+/// \brief Checks that the lookup finds layer i for every vertex in S_i.
+static void check_lookup(const pbes_system::symbolic_strategy& strategy)
+{
+  const pbes_system::symbolic_strategy_lookup lookup(strategy);
+  for (std::size_t i = 0; i < strategy.layers().size(); ++i)
+  {
+    for (const std::vector<std::uint32_t>& x: sylvan::ldds::ldd_solutions(strategy.layers()[i].first))
+    {
+      BOOST_CHECK(lookup.find_layer(x) == std::optional<std::size_t>(i));
+    }
+  }
+}
+
+/// A strategy as a set of (vertex, successor) pairs, each the interleaved values of the levels.
+using decoded_strategy = std::set<std::vector<data::data_expression>>;
+
+/// \returns The strategy relation R with every LDD value replaced by its data expression. The parallel exploration
+///          numbers the values in a nondeterministic order, so only decoded strategies can be compared between runs.
+static decoded_strategy decode(const sylvan::ldds::ldd& R,
+  const std::vector<symbolic::data_expression_index>& data_index)
+{
+  decoded_strategy result;
+  for (const std::vector<std::uint32_t>& pair: sylvan::ldds::ldd_solutions(R))
+  {
+    std::vector<data::data_expression> values;
+    for (std::size_t i = 0; i < pair.size(); ++i)
+    {
+      values.push_back(data_index[i / 2][pair[i]]);
+    }
+    result.insert(values);
+  }
+  return result;
+}
+
+/// \returns The answer and the strategies of both players, computed as pbessolvesymbolic does for a PBES with counter
+///          example information, with --check-strategy.
+template<typename PbesReachAlgorithm>
+static std::pair<bool, std::array<decoded_strategy, 2>> solve_with_strategy(const pbes_system::pbes& p,
+  const pbes_system::symbolic_reachability_options& options)
+{
+  using namespace sylvan::ldds;
+  pbes_system::srf_pbes srf = pbes_system::preprocess<false>(p, options);
+  PbesReachAlgorithm reach(srf, options);
+  reach.run();
+  const ldd V = union_(reach.V(), reach.I());
+  pbes_system::symbolic_parity_game G(reach.pbes(),
+    reach.summand_groups(),
+    reach.data_index(),
+    reach.propvar_level(),
+    V,
+    options.no_relprod,
+    options.chaining,
+    true,
+    options.strategy_repr);
+  pbes_system::symbolic_pbessolve_algorithm solver(G, options.check_strategy, true);
+  pbes_system::symbolic_solution_t solution(true, options.strategy_repr);
+  if (reach.I() == empty_set())
+  {
+    solution = std::get<1>(solver.solve(reach.initial_state(), V, reach.deadlocks(), reach.partial_solution()));
+  }
+  else
+  {
+    solution = solver.partial_solve(reach.initial_state(), V, reach.I(), reach.deadlocks(), reach.partial_solution());
+  }
+  BOOST_CHECK(solution.solution_found(reach.initial_state()));
+  for (const std::optional<pbes_system::symbolic_strategy>& strategy: solution.strategy)
+  {
+    check_lookup(strategy.value());
+  }
+  return {includes(solution.winning[0], reach.initial_state()),
+    {decode(solution.strategy[0].value().relation(), reach.data_index()),
+      decode(solution.strategy[1].value().relation(), reach.data_index())}};
+}
+
+/// \brief Checks that the layers induce the same relation as the relation representation, for all solve strategies
+///        that compute strategies.
+static void check_strategy_representations(const pbes_system::pbes& p, bool expected_answer)
+{
+  for (const std::size_t solve_strategy: {0, 1, 2, 3, 4, 7})
+  {
+    for (const bool chaining: {false, true})
+    {
+      std::array<std::pair<bool, std::array<decoded_strategy, 2>>, 2> results;
+      for (const pbes_system::strategy_representation r:
+        {pbes_system::strategy_representation::relation, pbes_system::strategy_representation::layers})
+      {
+        pbes_system::symbolic_reachability_options options;
+        options.solve_strategy = solve_strategy;
+        options.aggressive = true;
+        options.chaining = chaining;
+        options.detect_deadlocks = true; // as pbessolvesymbolic does without --total
+        options.compute_strategy = true;
+        options.check_strategy = true;
+        options.strategy_repr = r;
+        results[static_cast<std::size_t>(r)]
+          = solve_strategy == 0 ? solve_with_strategy<pbes_system::pbesreach_algorithm>(p, options)
+                                : solve_with_strategy<pbes_system::pbesreach_algorithm_partial>(p, options);
+      }
+      BOOST_TEST_CONTEXT("-s" << solve_strategy << (chaining ? " --chaining" : "") << " on " << p)
+      {
+        BOOST_CHECK_EQUAL(results[0].first, expected_answer);
+        BOOST_CHECK_EQUAL(results[1].first, expected_answer);
+        BOOST_CHECK(results[0].second == results[1].second);
+      }
+    }
+  }
+}
+
 // Sylvan operations must be executed by a Lace worker, so the test body runs as a Lace task.
 // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast)
 TASK_DECL_0(bool, pbesreach_test_task);
@@ -114,6 +234,7 @@ TASK_IMPL_0(bool, pbesreach_test_task)
     const pbes_system::pbes p = pbes_system::txt2pbes(text);
     const auto [expected_answer, expected_vertices] = solve(p, pbes_system::symbolic_reachability_options());
     BOOST_CHECK(expected_vertices > 0);
+    check_strategy_representations(p, expected_answer);
     for (const auto& [name, set_options]: variants)
     {
       pbes_system::symbolic_reachability_options options;
