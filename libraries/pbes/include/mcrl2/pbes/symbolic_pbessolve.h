@@ -33,13 +33,14 @@ struct symbolic_solution_t
   /// Strategies for both players
   std::array<std::optional<symbolic_strategy>, 2> strategy;
 
-  symbolic_solution_t(bool instantiated_strategies)
+  symbolic_solution_t(bool instantiated_strategies,
+    strategy_representation representation = strategy_representation::relation)
     : winning({sylvan::ldds::empty_set(), sylvan::ldds::empty_set()}),
       strategy({std::nullopt, std::nullopt})
   {
       if (instantiated_strategies)
       {
-        strategy = {symbolic_strategy(), symbolic_strategy()};
+        strategy = {symbolic_strategy(representation), symbolic_strategy(representation)};
       }
   }
 
@@ -86,7 +87,7 @@ class symbolic_pbessolve_algorithm
     {
       using namespace sylvan::ldds;
 
-      symbolic_solution_t solution(m_compute_strategy);
+      symbolic_solution_t solution(m_compute_strategy, m_G.representation());
 
       if (V == empty_set())
       {
@@ -593,6 +594,7 @@ class symbolic_pbessolve_algorithm
       using namespace sylvan::ldds;
 
       mCRL2log(log::log_level_t::debug) << "Checking the strategy of the solved parity game..." << std::endl;
+      // With layers, the strategy is converted to a relation for this check only.
       // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
       symbolic_parity_game new_G = m_G.apply_strategy(alpha, solution.strategy[alpha ? 1 : 0].value().relation());
       mCRL2log(log::log_level_t::trace) << "Minimal parity game G = " << new_G.print_graph(V) << std::endl;
@@ -601,8 +603,11 @@ class symbolic_pbessolve_algorithm
 
       symbolic_pbessolve_algorithm check(new_G, false, m_compute_strategy);
 
-      auto [result, solution_prime]
-        = check.solve(initial_vertex, V, new_Vsinks, symbolic_solution_t(m_compute_strategy), false);
+      auto [result, solution_prime] = check.solve(initial_vertex,
+        V,
+        new_Vsinks,
+        symbolic_solution_t(m_compute_strategy, m_G.representation()),
+        false);
 
       if (includes(union_(solution.winning[0], solution.winning[1]), V))
       {
