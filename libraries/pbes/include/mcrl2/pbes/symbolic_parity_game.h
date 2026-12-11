@@ -472,7 +472,7 @@ class symbolic_parity_game
         stopwatch iter_start;
 
         const auto& [pred, pred_strategy]
-          = safe_control_predecessors_impl(alpha, todo, Zoutside, Zoutside, V, Vplayer, I);
+          = safe_control_predecessors_impl(alpha, todo, Zoutside, Zoutside, V, Vplayer, I, m_compute_strategy);
         mCRL2log(log::log_level_t::trace) << "safe_attractor: computed safe_control_predecessors\n"
           << "  pred = " << print_nodes(pred) << "\n"
           << (pred_strategy.has_value() ? "  pred_strategy = " + print_strategy(pred_strategy.value()) + "\n" : "");
@@ -552,7 +552,10 @@ class symbolic_parity_game
         mCRL2log(log::log_level_t::trace) << "safe_monotone_attractor: Zoutside = " << print_nodes(Zoutside) << std::endl;
         stopwatch iter_start;
 
-        todo = intersect(Vc, minus(safe_control_predecessors_impl(alpha, union_(todo, U), V, minus(Zoutside, U), Vc, Vplayer, I).first, Z));
+        todo = intersect(Vc,
+          minus(
+            safe_control_predecessors_impl(alpha, union_(todo, U), V, minus(Zoutside, U), Vc, Vplayer, I, false).first,
+            Z));
         Z = union_(Z, todo);
         Zoutside = minus(Zoutside, todo);
 
@@ -742,7 +745,7 @@ class symbolic_parity_game
       const ldd& I = sylvan::ldds::empty_set()) const
     {
       ldd outside = minus(V, U);
-      return safe_control_predecessors_impl(alpha, U, V, outside, W, Vplayer, I).first;
+      return safe_control_predecessors_impl(alpha, U, V, outside, W, Vplayer, I, false).first;
     }
 
     /// \brief Computes the set of vertices in U subseteq V that are sinks (no outgoing edges into V).
@@ -847,20 +850,22 @@ private:
       return m_no_relprod ? symbolic::alternative_relprev(V, group, U) : relprev(V, group.L, group.Ir, U);
     }
 
-    /// \returns A set of vertices P = { u in U | exists v in V: u ->* v } where ->* only visits intermediate vertices in W (but u may be outside W)
-    /// (without chaining ->* = ->), and a strategy for player alpha on P \setminus U.
+    /// \returns A set of vertices P = { u in U | exists v in V: u ->* v } where ->* only visits intermediate vertices
+    /// in W (but u may be outside W) (without chaining ->* = ->), and a strategy for player alpha on P \setminus U.
     ///
     /// \pre U,W subseteq V.
+    /// \param compute_strategy Whether to compute the strategy.
     std::pair<ldd, std::optional<symbolic_strategy>> predecessors_chaining(const std::size_t alpha,
       const ldd& U,
       const ldd& V,
       const ldd& W,
-      const std::array<const ldd, 2>& Vplayer) const
+      const std::array<const ldd, 2>& Vplayer,
+      bool compute_strategy) const
     {
       using namespace sylvan::ldds;
 
       ldd P(empty_set());
-      std::optional<symbolic_strategy> strategy = empty_strategy();
+      std::optional<symbolic_strategy> strategy = compute_strategy ? empty_strategy() : std::nullopt;
 
       ldd todo = V;
       for (int i = static_cast<int>(m_summand_groups.size()) - 1; i >= 0; --i)
@@ -874,9 +879,8 @@ private:
                              << watch.seconds() << "s)\n";
 
         P = union_(P, todo1);
-        if (m_compute_strategy)
+        if (strategy.has_value())
         {
-          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
           strategy->add(minus(intersect(todo1, Vplayer[alpha]), todo), todo);
         }
         todo = union_(todo, intersect(todo1, W));
@@ -885,15 +889,19 @@ private:
       return {P, strategy};
     }
 
-    /// \brief Compute the safe control attractor set for U where chaining is restricted to W and V are vertices considered as control predecessors (can be different from outside).
+    /// \brief Compute the safe control attractor set for U where chaining is restricted to W and V are vertices
+    /// considered as control predecessors (can be different from outside).
     ///        The set outside should be minus(V, U)
+    /// \param compute_strategy Whether to compute a strategy. It is only valid if every candidate of alpha in V is in
+    ///        W, since a candidate outside W can otherwise get a strategy for several groups.
     std::pair<ldd, std::optional<symbolic_strategy>> safe_control_predecessors_impl(std::size_t alpha,
       const ldd& U,
       const ldd& V,
       const ldd& outside,
       const ldd& W,
       const std::array<const ldd, 2>& Vplayer,
-      const ldd& I = sylvan::ldds::empty_set()) const
+      const ldd& I,
+      bool compute_strategy) const
     {
       using namespace sylvan::ldds;
 
@@ -905,10 +913,11 @@ private:
         << "  I = " << print_nodes(I) << "\n";
         
       ldd P(empty_set());
-      std::optional<symbolic_strategy> strategy = empty_strategy();
+      std::optional<symbolic_strategy> strategy = compute_strategy ? empty_strategy() : std::nullopt;
       if(m_chaining)
       {
-        std::tie(P, strategy) = predecessors_chaining(alpha, V, U, intersect(Vplayer[alpha], W), Vplayer);
+        std::tie(P, strategy)
+          = predecessors_chaining(alpha, V, U, intersect(Vplayer[alpha], W), Vplayer, compute_strategy);
       }
       else
       {
@@ -920,9 +929,8 @@ private:
 
       // the predecessor computation without chaining does not compute a strategy
       // so we still need to calculate it.
-      if (!m_chaining && m_compute_strategy)
+      if (!m_chaining && strategy.has_value())
       {
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         strategy->add(minus(Palpha, U), U);
       }
 
