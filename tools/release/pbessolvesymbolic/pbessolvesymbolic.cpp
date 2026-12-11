@@ -997,7 +997,8 @@ void solve(pbes_system::pbes pbesspec,
           reach.data_index(),
           reach.variable_order(),
           G.players(V)[result ? 0 : 1],
-          result ? *solution.strategy[0] : *solution.strategy[1], // NOLINT(bugprone-unchecked-optional-access)
+          (result ? *solution.strategy[0] : *solution.strategy[1])
+            .relation(), // NOLINT(bugprone-unchecked-optional-access)
           options_.determinize_strategy,
           reach.rewriter());
 

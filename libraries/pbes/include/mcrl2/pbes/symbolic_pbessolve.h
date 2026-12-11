@@ -31,7 +31,7 @@ struct symbolic_solution_t
   std::array<ldd,2> winning;
 
   /// Strategies for both players
-  std::array<std::optional<ldd>,2> strategy;
+  std::array<std::optional<symbolic_strategy>, 2> strategy;
 
   symbolic_solution_t(bool instantiated_strategies)
     : winning({sylvan::ldds::empty_set(), sylvan::ldds::empty_set()}),
@@ -39,7 +39,7 @@ struct symbolic_solution_t
   {
       if (instantiated_strategies)
       {
-          strategy = { sylvan::ldds::empty_set(), sylvan::ldds::empty_set() };
+        strategy = {symbolic_strategy(), symbolic_strategy()};
       }
   }
 
@@ -87,10 +87,6 @@ class symbolic_pbessolve_algorithm
       using namespace sylvan::ldds;
 
       symbolic_solution_t solution(m_compute_strategy);
-      if (m_compute_strategy)
-      {
-          solution.strategy = {empty_set(), empty_set()};
-      }
 
       if (V == empty_set())
       {
@@ -118,9 +114,12 @@ class symbolic_pbessolve_algorithm
         
         if (m_compute_strategy) 
         {
-            solution.strategy[alpha]
-              = union_(union_(A_strategy.value(), solution_V_minus_A.strategy[alpha].value()), merge(intersect(U, Vplayer[alpha]), V)); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
-            solution.strategy[1 - alpha] = empty_set();
+          solution.strategy[alpha] = A_strategy;
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[alpha]->add(solution_V_minus_A.strategy[alpha].value());
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[alpha]->add(intersect(U, Vplayer[alpha]), V);
+          solution.strategy[1 - alpha] = m_G.empty_strategy();
         }
         assert(union_(solution.winning[0], solution.winning[1]) == V);
       }
@@ -132,7 +131,10 @@ class symbolic_pbessolve_algorithm
         solution.winning[1 - alpha] = union_(solution.winning[1 - alpha], B);
         if (m_compute_strategy) 
         {
-            solution.strategy[1 - alpha] = union_(union_(solution_V_minus_A.strategy[1 - alpha].value(), B_strategy.value()), solution.strategy[1 - alpha].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[1 - alpha]->add(solution_V_minus_A.strategy[1 - alpha].value());
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[1 - alpha]->add(B_strategy.value());
         }
         assert(union_(solution.winning[0], solution.winning[1]) == V);
       }
@@ -176,8 +178,10 @@ class symbolic_pbessolve_algorithm
         solution.winning[1] = union_(zielonka_solution.winning[1], solution.winning[1]);
         if (m_compute_strategy) 
         {
-            solution.strategy[0] = union_(zielonka_solution.strategy[0].value(), solution.strategy[0].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
-            solution.strategy[1] = union_(zielonka_solution.strategy[1].value(), solution.strategy[1].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[0]->add(zielonka_solution.strategy[0].value());
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[1]->add(zielonka_solution.strategy[1].value());
         }
       }
 
@@ -224,8 +228,8 @@ class symbolic_pbessolve_algorithm
       zielonka_solution_0.winning[0] = union_(zielonka_solution_0.winning[0], solution.winning[0]);
       if (m_compute_strategy)
       {
-          zielonka_solution_0.strategy[0] = union_(zielonka_solution_0.strategy[0].value(), // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
-                                                   solution.strategy[0].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        zielonka_solution_0.strategy[0]->add(solution.strategy[0].value());
       } else {
           assert(!zielonka_solution_0.strategy[0].has_value() && !zielonka_solution_0.strategy[1].has_value());
       }
@@ -241,8 +245,8 @@ class symbolic_pbessolve_algorithm
       zielonka_solution_1.winning[1] = union_(zielonka_solution_1.winning[1], solution.winning[1]);
       if (m_compute_strategy)
       {
-          zielonka_solution_1.strategy[1] = union_(zielonka_solution_1.strategy[1].value(), // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
-                                                   solution.strategy[1].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        zielonka_solution_1.strategy[1]->add(solution.strategy[1].value());
       } else {
           assert(!zielonka_solution_1.strategy[0].has_value() && !zielonka_solution_0.strategy[1].has_value());
       }
@@ -333,7 +337,8 @@ class symbolic_pbessolve_algorithm
 
         if (m_compute_strategy)
         {
-            solution.strategy[alpha] = union_(solution.strategy[alpha].value(), merge(U, U)); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[alpha]->add(U, U);
         } else {
             assert(!solution.strategy[alpha].has_value());
         }
@@ -348,22 +353,24 @@ class symbolic_pbessolve_algorithm
 
         if (safe_variant)
         {
-          std::pair<ldd, std::optional<ldd>> attr = m_G.safe_attractor(U, alpha, Vtotal, Vplayer, I);
+          std::pair<ldd, std::optional<symbolic_strategy>> attr = m_G.safe_attractor(U, alpha, Vtotal, Vplayer, I);
           solution.winning[alpha] = union_(solution.winning[alpha], attr.first);
           if(m_compute_strategy)
           {
-              solution.strategy[alpha] = union_(solution.strategy[alpha].value(), attr.second.value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            solution.strategy[alpha]->add(attr.second.value());
           } else {
               assert(!attr.second.has_value());
           }
         }
         else
         {
-          std::pair<ldd, std::optional<ldd>> attr = m_G.safe_attractor(U, alpha, Vsafe[alpha], Vplayer);
+          std::pair<ldd, std::optional<symbolic_strategy>> attr = m_G.safe_attractor(U, alpha, Vsafe[alpha], Vplayer);
           solution.winning[alpha] = union_(solution.winning[alpha], attr.first);
           if(m_compute_strategy)
           {
-              solution.strategy[alpha] = union_(solution.strategy[alpha].value(), attr.second.value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            solution.strategy[alpha]->add(attr.second.value());
           } else {
               assert(!attr.second.has_value());
           }
@@ -455,29 +462,32 @@ class symbolic_pbessolve_algorithm
         // Overapproximate strategy for the forced winning cycles
         if (m_compute_strategy) 
         {
-            solution.strategy[alpha] = union_(solution.strategy[alpha].value(), merge(U, U)); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+          // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+          solution.strategy[alpha]->add(U, U);
         } else {
             assert(!solution.strategy[alpha].has_value());
         }
 
         if (safe_variant)
         {
-          std::pair<ldd, std::optional<ldd>> attr = m_G.safe_attractor(U, alpha, Vtotal, Vplayer, I);
+          std::pair<ldd, std::optional<symbolic_strategy>> attr = m_G.safe_attractor(U, alpha, Vtotal, Vplayer, I);
           solution.winning[alpha] = union_(solution.winning[alpha], attr.first);
           if (m_compute_strategy) 
           {
-              solution.strategy[alpha] = union_(solution.strategy[alpha].value(), attr.second.value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            solution.strategy[alpha]->add(attr.second.value());
           } else {
               assert(!attr.second.has_value());
           }
         }
         else
         {
-          std::pair<ldd, std::optional<ldd>> attr = m_G.safe_attractor(U, alpha, Vsafe[alpha], Vplayer);
+          std::pair<ldd, std::optional<symbolic_strategy>> attr = m_G.safe_attractor(U, alpha, Vsafe[alpha], Vplayer);
           solution.winning[alpha] = union_(solution.winning[alpha], attr.first);
           if (m_compute_strategy) 
           {
-              solution.strategy[alpha] = union_(solution.strategy[alpha].value(), attr.second.value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            solution.strategy[alpha]->add(attr.second.value());
           } else {
               assert(!attr.second.has_value());
           }
@@ -502,7 +512,7 @@ class symbolic_pbessolve_algorithm
       stopwatch timer;
 
       std::array<ldd, 2> winning = { W0, W1 };
-      std::array<std::optional<ldd>, 2> strategy;
+      std::array<std::optional<symbolic_strategy>, 2> strategy;
 
       ldd Vtotal = m_G.compute_total_graph(V, I, Vsinks, winning, strategy);
       if (includes(winning[0], initial_vertex) || includes(winning[1], initial_vertex))
@@ -583,14 +593,16 @@ class symbolic_pbessolve_algorithm
       using namespace sylvan::ldds;
 
       mCRL2log(log::log_level_t::debug) << "Checking the strategy of the solved parity game..." << std::endl;
-      symbolic_parity_game new_G = m_G.apply_strategy(alpha, alpha?solution.strategy[1].value():solution.strategy[0].value()); // NOLINT(bugprone-unchecked-optional-access) optional is known to be engaged here
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      symbolic_parity_game new_G = m_G.apply_strategy(alpha, solution.strategy[alpha ? 1 : 0].value().relation());
       mCRL2log(log::log_level_t::trace) << "Minimal parity game G = " << new_G.print_graph(V) << std::endl;
       // there may be new sinks due to vertices whose strategy is not defined.
       ldd new_Vsinks = compute_deadlocks(V, new_G);
 
       symbolic_pbessolve_algorithm check(new_G, false, m_compute_strategy);
 
-      auto [result, solution_prime] = check.solve(initial_vertex, V, new_Vsinks, symbolic_solution_t(m_compute_strategy), false);
+      auto [result, solution_prime]
+        = check.solve(initial_vertex, V, new_Vsinks, symbolic_solution_t(m_compute_strategy), false);
 
       if (includes(union_(solution.winning[0], solution.winning[1]), V))
       {
